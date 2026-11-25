@@ -4,7 +4,7 @@ An interactive Shiny application for exploring land-use and land-cover (LULC) co
 
 This repository contains the development version. 
 
-The stable version for High Andean Peru project is available at https://envinatu-lulcp.share.connect.posit.cloud.
+The stable version for High Andean Peru project is available at https://envinatu-lulcapp.share.connect.posit.cloud.
 
 ## Run the app
 
