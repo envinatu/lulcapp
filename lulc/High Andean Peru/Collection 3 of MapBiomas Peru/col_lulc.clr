@@ -1,0 +1,33 @@
+1 31 141 73 255 1. Forest formation
+3 31 141 73 255 1.1. Forest (Natural)
+4 125 201 117 255 1.2. Dry forest (Natural)
+5 4 56 29 255 1.3. Mangrove (Natural)
+6 2 105 117 255 1.4. Flooded forest (Natural)
+10 214 188 116 255 2. Non-forested natural formation
+11 81 151 153 255 2.1. Swamp or flooded Grassland (Natural)
+12 214 188 116 255 2.2. Grassland / Herbaceous (Natural)
+29 255 170 95 255 2.3. Rock outcrop (Natural)
+66 168 147 88 255 2.4. Scrubland (Natural)
+70 190 158 0 255 2.5. Fog oasis (Natural)
+13 216 159 92 255 2.6. Other non-forest formation (Natural)
+14 255 239 195 255 3. Agricultural area
+15 237 222 142 255 3.1. Pasture (Anthropogenic)
+18 233 116 237 255 3.2. Agriculture (Anthropogenic)
+35 144 101 208 255 3.2.1. Oil palm (Anthropogenic)
+40 199 21 133 255 3.2.2. Rice (Anthropogenic)
+72 145 0 70 255 3.2.3. Other crops (Anthropogenic)
+9 122 89 0 255 3.3. Planted forest (Anthropogenic)
+21 255 239 195 255 3.4. Mosaic of agriculture and pasture (Anthropogenic)
+22 212 39 30 255 4. Non vegetated area
+23 255 160 122 255 4.1. Beach (Natural)
+24 212 39 30 255 4.2. Urban infrastructure (Anthropogenic)
+30 156 0 39 255 4.3. Mining (Anthropic)
+32 252 129 20 255 4.4. Coastal salt flat (Natural)
+61 245 213 213 255 4.5. Salt flat (Natural)
+68 233 122 122 255 4.6. Other natural non vegetated area (Natural)
+25 219 77 79 255 4.7. Other non vegetated area (Anthropogenic)
+26 37 50 228 255 5. Water body
+33 37 50 228 255 5.1. River, lake or ocean (Natural)
+31 9 16 119 255 5.2. Aquaculture (Anthropogenic)
+34 147 223 230 255 5.3. Glacier (Natural)
+27 255 255 255 255 6. Not observed (Not defined)
