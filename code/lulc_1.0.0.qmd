@@ -1,0 +1,3644 @@
+---
+title: "Land Use/Land Cover analysis Code"
+subtitle: "Plant diversity patterns in high Andean Peru revealed by expert-verified herbarium and iNaturalist records"
+date: now
+format:
+  pdf:
+    toc: true
+    number-sections: true
+    geometry: margin=1in
+    code-line-numbers: true
+    colorlinks: true
+    linkcolor: blue
+    urlcolor: blue
+    citecolor: blue
+    include-in-header:
+      text: |
+        \usepackage{fvextra}
+        \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+        \renewenvironment{Shaded}{}{}
+
+  typst:
+    toc: true
+    number-sections: true
+    margin:
+      x: 1in
+      y: 1in
+    code-line-numbers: true
+    linkcolor: "#0000FF"
+    citecolor: "#0000FF"
+
+        
+  html:
+    theme: cosmo
+    toc: true
+    number-sections: true
+    embed-resources: true
+    code-fold: true
+    smooth-scroll: true
+
+  docx:
+    toc: false
+    number-sections: true
+    code-line-numbers: true
+
+
+fontsize: 12pt
+lang: en
+toc: false
+---
+
+# Study-Area Clipping of Annual LULC Rasters {#sec-s1}
+
+Annual categorical rasters are clipped to a supplied study-area polygon after the polygon is reprojected to each raster's CRS. The workflow writes compressed GeoTIFF intermediates for scripts @sec-s2 and @sec-s3; a boundary must be prepared before this step.
+
+```{python}
+#| eval: false
+# ======================================================================
+# 1. LIBRARIES
+# ======================================================================
+
+import os
+import glob
+
+import rasterio
+from rasterio.mask import mask
+
+import geopandas as gpd
+from shapely.geometry import mapping
+
+
+# ======================================================================
+# 2. INPUT AND OUTPUT PATHS
+# ======================================================================
+
+# Input directory:
+# Contains the MapBiomas Peru Collection 4 land-cover rasters in GeoTIFF format.
+# Expected filenames: coverage-YYYY.tif
+#
+# Example:
+# collection4/
+# └── coverage/
+#     ├── coverage-1985.tif
+#     ├── coverage-1986.tif
+#     └── ...
+# For another dataset, change this input path and match the filename prefix
+# below to the annual raster names. Keep the current values for this dataset.
+
+input_dir = ("collection4/coverage")
+
+
+# Study area:
+# Shapefile of Peru's territory above 2,500 masl, used as a broader envelope
+# of reference for the High Andean zone (above 4,500 masl).
+# For another study area, replace this path with its prepared boundary; this
+# workflow uses the supplied geometry and does not derive an elevation mask.
+
+shapefile_path = ("study_area/pe4500.shp")
+
+
+# Output directory:
+# Stores the clipped rasters corresponding to the study area.
+# Output filenames are prefixed with "hap_".
+# If this output naming convention changes, update Script 2's expected input
+# filename pattern to match it.
+
+output_dir = ("collection4/coverage/hap")
+
+
+# Create the output directory if it does not already exist.
+
+if not os.path.exists(output_dir):
+    os.makedirs(output_dir)
+
+
+# ======================================================================
+# 3. PROCESSING CONFIGURATION
+# ======================================================================
+
+# Processing mode:
+# "all"          -> Process all GeoTIFF files found in the input directory.
+# "personalized" -> Process only the years specified in years_to_process.
+
+processing_mode = "all"
+
+
+# Years to process when processing_mode = "personalized".
+#
+# Individual year:
+# years_to_process = ("2025")
+#
+# Multiple years:
+# years_to_process = ("1985", "1986")
+#
+# Year range:
+# years_to_process = ("2020 - 2025")
+
+# Default personalized selection, used only when processing_mode is changed
+# from "all" to "personalized". Keep this aligned with available rasters.
+years_to_process = ("2005", "2025")
+
+
+# Input filename prefix used to identify annual rasters. For another naming
+# convention, edit this value to match files in input_dir.
+
+file_prefix = "coverage-"
+
+
+# ======================================================================
+# 4. INPUT FILE SELECTION
+# ======================================================================
+
+def get_files_to_process():
+    """
+    Identify the raster files to be processed.
+
+    Returns
+    -------
+    list
+        Paths of the GeoTIFF files selected according to processing_mode.
+    """
+
+    tif_files = []
+
+    # Select all raster files in the input directory.
+
+    if processing_mode == "all":
+
+        search_pattern = os.path.join(
+            input_dir,
+            f"{file_prefix}*.tif"
+        )
+
+        tif_files = sorted(glob.glob(search_pattern))
+
+    # Select only the raster files corresponding to specified years.
+
+    elif processing_mode == "personalized":
+
+        if isinstance(years_to_process, str):
+
+            if "-" in years_to_process:
+
+                start_year, end_year = map(
+                    int,
+                    years_to_process.split("-")
+                )
+
+                years = [
+                    str(year)
+                    for year in range(start_year, end_year + 1)
+                ]
+
+            else:
+                years = [years_to_process.strip()]
+
+        else:
+            years = [
+                str(year).strip()
+                for year in years_to_process
+            ]
+
+        for year in years:
+
+            raster_path = os.path.join(
+                input_dir,
+                f"{file_prefix}{year}.tif"
+            )
+
+            if os.path.exists(raster_path):
+                tif_files.append(raster_path)
+
+            else:
+                print(f"File not found for year: {year}")
+
+    return tif_files
+
+
+# ======================================================================
+# 5. RASTER CLIPPING
+# ======================================================================
+
+def process_clip():
+    """
+    Clip the selected MapBiomas rasters using the High Andean study area.
+
+    The study area geometry is reprojected to match the coordinate reference
+    system (CRS) of each input raster before clipping.
+
+    Output rasters are saved as GeoTIFF files with LZW compression and
+    the prefix "hap_".
+    """
+
+    # Retrieve the raster files selected for processing.
+
+    raster_files = get_files_to_process()
+
+    if not raster_files:
+        print("No raster files were found for processing.")
+        return
+
+    # Load the study area shapefile.
+
+    gdf = gpd.read_file(shapefile_path)
+
+    # Process each selected raster.
+
+    for input_path in raster_files:
+
+        filename = os.path.basename(input_path)
+
+        # Define the output filename and path.
+
+        output_path = os.path.join(
+            output_dir,
+            f"hap_{filename}"
+        )
+
+        with rasterio.open(input_path) as src:
+
+            # Reproject the study area to match the raster CRS.
+
+            gdf_projected = gdf.to_crs(src.crs)
+
+            # Convert the study area geometries into the format required
+            # by rasterio.mask.
+
+            shapes = [
+                mapping(geom)
+                for geom in gdf_projected.geometry
+            ]
+
+            # Clip the raster to the study area extent.
+            # Pixels outside the geometries are assigned a NoData value of 0.
+
+            out_image, out_transform = mask(
+                src,
+                shapes,
+                crop=True,
+                nodata=0
+            )
+
+            # Copy the original raster metadata and update the parameters
+            # corresponding to the clipped raster.
+
+            out_meta = src.meta.copy()
+
+            out_meta.update({
+                "driver": "GTiff",
+                "height": out_image.shape[1],
+                "width": out_image.shape[2],
+                "transform": out_transform,
+                "nodata": 0,
+                "compress": "lzw"
+            })
+
+            # Save the clipped raster.
+
+            with rasterio.open(
+                output_path,
+                "w",
+                **out_meta
+            ) as dest:
+
+                dest.write(out_image)
+
+    print("Clipping process completed successfully.")
+
+
+# ======================================================================
+# 6. SCRIPT EXECUTION
+# ======================================================================
+
+if __name__ == "__main__":
+    process_clip()
+
+```
+
+# Temporal LULC Transition Raster Generation {#sec-s2}
+
+The clipped annual rasters are paired according to the configured time intervals. The workflow checks that each pair shares a grid, CRS, and dimensions, then encodes each pixel as the initial class identifier multiplied by 100 plus the final identifier. Zero-valued cells in either input remain zero in the transition raster. The encoding requires class identifiers below 100; these rasters are intermediate inputs to @sec-s4.
+
+```{python}
+#| eval: false
+# ======================================================================
+# 1. LIBRARIES
+# ======================================================================
+
+import os
+import re
+
+import rasterio
+import numpy as np
+
+
+# ======================================================================
+# 2. INPUT AND OUTPUT PATHS
+# ======================================================================
+
+# Input directory:
+# Contains the clipped MapBiomas Peru Collection 4 rasters.
+# Expected filename format: hap_coverage-YYYY.tif
+# For another dataset, change this path and keep the filename pattern below
+# synchronized with the clipped output names produced by Script 1.
+
+work_dir = "collection4/coverage/hap"
+
+
+# Output directory:
+# Stores the raster transition maps.
+# This directory is located directly inside the project directory,
+# not inside the input raster directory.
+# When changing this location, update the transition-analysis input path below
+# in the fourth workflow as well.
+
+output_dir = "collection4/transitions/hap"
+
+
+# Create the output directory if it does not already exist.
+
+os.makedirs(
+    output_dir,
+    exist_ok=True
+)
+
+
+# ======================================================================
+# 3. PROCESSING CONFIGURATION
+# ======================================================================
+
+# Individual comparison:
+# Used when "individual" is included in processing_modes.
+# Update the years and/or processing_modes here to select comparisons available
+# in the input directory; the default values remain specific to this dataset.
+
+year1 = 1985
+year2 = 1995
+
+
+# Processing modes:
+#
+# "individual"   -> Compare the two manually specified years.
+# "consecutive"  -> Compare every pair of consecutive calendar years available.
+# "every_5_years"  -> Compare years separated by 5 years, with endpoints
+#                     that are multiples of 5.
+# "every_10_years" -> Compare years separated by 10 years, with endpoints
+#                     that are multiples of 10.
+# "first_last"   -> Compare the first and last available years.
+#
+# One or more processing modes can be selected simultaneously.
+
+processing_modes = [
+     "individual"
+]
+
+
+# ======================================================================
+# 4. AVAILABLE RASTER IDENTIFICATION
+# ======================================================================
+
+def get_available_rasters():
+    """
+    Identify the available clipped raster files and their corresponding years.
+
+    Only files following the naming convention
+    'hap_coverage-YYYY.tif' are considered.
+
+    Returns
+    -------
+    dict
+        Dictionary containing available years as keys and raster paths
+        as values, sorted chronologically.
+    """
+
+    if not os.path.isdir(work_dir):
+        raise FileNotFoundError(
+            f"Input directory not found: {work_dir}"
+        )
+
+
+    available_rasters = {}
+
+    filename_pattern = re.compile(
+        r"^hap_coverage-(\d{4})\.tif$"
+    )
+
+
+    for filename in os.listdir(work_dir):
+
+        match = filename_pattern.fullmatch(filename)
+
+        if match:
+
+            year = int(match.group(1))
+
+            raster_path = os.path.join(
+                work_dir,
+                filename
+            )
+
+            available_rasters[year] = raster_path
+
+
+    # Sort available rasters chronologically.
+
+    available_rasters = dict(
+        sorted(available_rasters.items())
+    )
+
+
+    if not available_rasters:
+        raise FileNotFoundError(
+            "No raster files matching 'hap_coverage-YYYY.tif' "
+            "were found in the input directory."
+        )
+
+
+    return available_rasters
+
+
+# ======================================================================
+# 5. TEMPORAL TRANSITION PAIR SELECTION
+# ======================================================================
+
+def get_transition_pairs(available_rasters):
+    """
+    Generate the year pairs required for each selected processing mode.
+
+    Only comparisons with both input rasters available are retained.
+    Duplicate year pairs are automatically removed.
+
+    Parameters
+    ----------
+    available_rasters : dict
+        Dictionary of available years and raster paths.
+
+    Returns
+    -------
+    list
+        List of chronological year pairs to be processed.
+    """
+
+    available_years = list(
+        available_rasters.keys()
+    )
+
+    available_years_set = set(
+        available_years
+    )
+
+
+    transition_pairs = []
+
+    processed_pairs = set()
+
+
+    # Validate processing modes.
+
+    valid_modes = {
+        "individual",
+        "consecutive",
+        "every_5_years",
+        "every_10_years",
+        "first_last"
+    }
+
+    invalid_modes = set(processing_modes) - valid_modes
+
+    if invalid_modes:
+        raise ValueError(
+            f"Invalid processing mode(s): {invalid_modes}"
+        )
+
+
+    # Helper function:
+    # Add a transition pair only if both years are available
+    # and the pair has not already been selected.
+
+    def add_pair(start_year, end_year):
+
+        pair = (
+            start_year,
+            end_year
+        )
+
+        if start_year not in available_years_set:
+
+            print(
+                f"Skipping {start_year}-{end_year}: "
+                f"initial year not available."
+            )
+
+            return
+
+        if end_year not in available_years_set:
+
+            print(
+                f"Skipping {start_year}-{end_year}: "
+                f"final year not available."
+            )
+
+            return
+
+        if start_year >= end_year:
+
+            raise ValueError(
+                "The initial year must be earlier than the final year."
+            )
+
+        if pair not in processed_pairs:
+
+            transition_pairs.append(pair)
+
+            processed_pairs.add(pair)
+
+
+    # -------------------------------------------------------------------------
+    # 5.1. INDIVIDUAL YEAR COMPARISON
+    # -------------------------------------------------------------------------
+
+    if "individual" in processing_modes:
+
+        add_pair(
+            year1,
+            year2
+        )
+
+
+    # -------------------------------------------------------------------------
+    # 5.2. CONSECUTIVE YEAR COMPARISONS
+    # -------------------------------------------------------------------------
+
+    if "consecutive" in processing_modes:
+
+        for start_year in available_years:
+
+            end_year = start_year + 1
+
+            if end_year in available_years_set:
+
+                add_pair(
+                    start_year,
+                    end_year
+                )
+
+
+    # -------------------------------------------------------------------------
+    # 5.3. FIVE-YEAR INTERVAL COMPARISONS
+    # -------------------------------------------------------------------------
+
+    if "every_5_years" in processing_modes:
+
+        for start_year in available_years:
+
+            end_year = start_year + 5
+
+            # Both endpoints must be multiples of five.
+
+            if (
+                start_year % 5 == 0
+                and end_year % 5 == 0
+                and end_year in available_years_set
+            ):
+
+                add_pair(
+                    start_year,
+                    end_year
+                )
+
+
+    # -------------------------------------------------------------------------
+    # 5.4. TEN-YEAR INTERVAL COMPARISONS
+    # -------------------------------------------------------------------------
+
+    if "every_10_years" in processing_modes:
+
+        for start_year in available_years:
+
+            end_year = start_year + 10
+
+            # Both endpoints must be multiples of ten.
+
+            if (
+                start_year % 10 == 0
+                and end_year % 10 == 0
+                and end_year in available_years_set
+            ):
+
+                add_pair(
+                    start_year,
+                    end_year
+                )
+
+
+    # -------------------------------------------------------------------------
+    # 5.5. FIRST AND LAST AVAILABLE YEAR
+    # -------------------------------------------------------------------------
+
+    if "first_last" in processing_modes:
+
+        if len(available_years) >= 2:
+
+            add_pair(
+                available_years[0],
+                available_years[-1]
+            )
+
+        else:
+
+            print(
+                "First-last comparison skipped: "
+                "at least two available years are required."
+            )
+
+
+    return transition_pairs
+
+
+# ======================================================================
+# 6. TRANSITION RASTER CALCULATION
+# ======================================================================
+
+def calculate_transitions(
+    raster1_path,
+    raster2_path,
+    start_year,
+    end_year
+):
+    """
+    Calculate categorical land-cover transitions between two years.
+
+    Transition coding:
+        (Class in initial year * 100) + Class in final year.
+
+    Example:
+        10 -> 10 = 1010
+        10 -> 20 = 1020
+        20 -> 10 = 2010
+
+    Pixels with NoData in either input raster are assigned a value of 0.
+
+    Parameters
+    ----------
+    raster1_path : str
+        Initial-year raster path.
+    raster2_path : str
+        Final-year raster path.
+    start_year : int
+        Initial year.
+    end_year : int
+        Final year.
+
+    Returns
+    -------
+    None
+        Saves the transition raster as a GeoTIFF file.
+    """
+
+    print(
+        f"\nProcessing transitions: {start_year} - {end_year}"
+    )
+
+
+        # Output names use the transition_ prefix. If it changes, update the
+        # filename pattern accepted by the fourth workflow.
+
+    output_file = os.path.join(
+        output_dir,
+        f"transition_{start_year}_{end_year}.tif"
+    )
+
+
+    # -------------------------------------------------------------------------
+    # 6.1. RASTER LOADING AND SPATIAL VALIDATION
+    # -------------------------------------------------------------------------
+
+    with rasterio.open(raster1_path) as src1, \
+         rasterio.open(raster2_path) as src2:
+
+        # Verify that both rasters have the same spatial dimensions.
+
+        if (
+            src1.width != src2.width
+            or src1.height != src2.height
+        ):
+
+            raise ValueError(
+                f"Raster dimensions differ between "
+                f"{start_year} and {end_year}."
+            )
+
+
+        # Verify that both rasters share the same coordinate reference system.
+
+        if src1.crs != src2.crs:
+
+            raise ValueError(
+                f"Raster CRS differs between "
+                f"{start_year} and {end_year}."
+            )
+
+
+        # Verify that both rasters are aligned to the same spatial grid.
+
+        if src1.transform != src2.transform:
+
+            raise ValueError(
+                f"Raster spatial alignment differs between "
+                f"{start_year} and {end_year}."
+            )
+
+
+        # Read the first band of each raster.
+        # uint16 supports the four-digit transition codes.
+
+        arr1 = src1.read(1).astype(
+            np.uint16
+        )
+
+        arr2 = src2.read(1).astype(
+            np.uint16
+        )
+
+
+        # Verify that both arrays have the same dimensions.
+
+        if arr1.shape != arr2.shape:
+
+            raise ValueError(
+                "The rasters do not have the same dimensions "
+                "and cannot be compared."
+            )
+
+
+        # ---------------------------------------------------------------------
+        # 6.2. TRANSITION CODE CALCULATION
+        # ---------------------------------------------------------------------
+
+        # The encoding assumes that class IDs have fewer than three digits.
+        # MapBiomas Collection 4 class IDs satisfy this condition.
+
+        if np.any(arr1 >= 100) or np.any(arr2 >= 100):
+
+            raise ValueError(
+                "Class IDs must be smaller than 100 "
+                "for the selected transition encoding."
+            )
+
+
+        # Map algebra:
+        # Transition = (Initial class * 100) + Final class.
+        #
+        # Example:
+        # Initial class = 10
+        # Final class   = 20
+        # Transition    = 1020
+
+        transition_arr = (
+            (arr1 * 100) + arr2
+        )
+
+
+        # ---------------------------------------------------------------------
+        # 6.3. NODATA HANDLING
+        # ---------------------------------------------------------------------
+
+        # Preserve NoData where either input raster has a value of 0.
+        # The clipped MapBiomas rasters use 0 as their NoData value.
+
+        nodata_mask = (
+            (arr1 == 0) |
+            (arr2 == 0)
+        )
+
+        transition_arr[nodata_mask] = 0
+
+
+        # ---------------------------------------------------------------------
+        # 6.4. OUTPUT METADATA
+        # ---------------------------------------------------------------------
+
+        # Copy the metadata from the initial-year raster.
+
+        output_meta = src1.meta.copy()
+
+
+        # Update the output metadata:
+        # - GeoTIFF format.
+        # - Single raster band.
+        # - uint16 data type.
+        # - NoData value = 0.
+        # - LZW compression.
+
+        output_meta.update(
+            driver="GTiff",
+            count=1,
+            dtype=rasterio.uint16,
+            nodata=0,
+            compress="lzw"
+        )
+
+
+        # ---------------------------------------------------------------------
+        # 6.5. TRANSITION RASTER EXPORT
+        # ---------------------------------------------------------------------
+
+        with rasterio.open(
+            output_file,
+            "w",
+            **output_meta
+        ) as dst:
+
+            dst.write(
+                transition_arr,
+                1
+            )
+
+
+    print(
+        f"Transition raster saved: "
+        f"{os.path.basename(output_file)}"
+    )
+
+
+# ======================================================================
+# 7. MAIN EXECUTION
+# ======================================================================
+
+if __name__ == "__main__":
+
+    # -------------------------------------------------------------------------
+    # 7.1. IDENTIFY AVAILABLE RASTERS
+    # -------------------------------------------------------------------------
+
+    available_rasters = get_available_rasters()
+
+    available_years = list(
+        available_rasters.keys()
+    )
+
+
+    print("\nAvailable raster years:")
+
+    print(
+        ", ".join(
+            map(str, available_years)
+        )
+    )
+
+
+    print(
+        f"\nTotal available rasters: "
+        f"{len(available_years)}"
+    )
+
+
+    # -------------------------------------------------------------------------
+    # 7.2. GENERATE TRANSITION PAIRS
+    # -------------------------------------------------------------------------
+
+    transition_pairs = get_transition_pairs(
+        available_rasters
+    )
+
+
+    if not transition_pairs:
+
+        print(
+            "\nNo valid transition pairs were found."
+        )
+
+    else:
+
+        print(
+            f"\nTotal transition comparisons: "
+            f"{len(transition_pairs)}"
+        )
+
+
+        # ---------------------------------------------------------------------
+        # 7.3. PROCESS ALL SELECTED TRANSITION PAIRS
+        # ---------------------------------------------------------------------
+
+        for start_year, end_year in transition_pairs:
+
+            raster1_path = available_rasters[
+                start_year
+            ]
+
+            raster2_path = available_rasters[
+                end_year
+            ]
+
+
+            calculate_transitions(
+                raster1_path,
+                raster2_path,
+                start_year,
+                end_year
+            )
+
+
+    # -------------------------------------------------------------------------
+    # 7.4. PROCESSING SUMMARY
+    # -------------------------------------------------------------------------
+
+    print(
+        "\nTransition processing completed successfully."
+    )
+
+    print(
+        f"\nOutput directory: {output_dir}"
+    )
+
+    print(
+        f"Transition rasters generated: "
+        f"{len(transition_pairs)}"
+    )
+
+```
+
+# Annual LULC Coverage Statistics and Thematic Mapping {#sec-s3}
+
+The clipped annual rasters, study-area boundary, and matching collection legend are used to calculate class frequencies, mapped areas, and within-year area shares. The workflow exports a unified coverage workbook and can export classification maps when selected. The workbook feeds the app's Coverage panel; map images can be loaded in Map Viewer.
+
+```{r}
+#| eval: false
+# ======================================================================
+# 1. LIBRARIES
+# ======================================================================
+
+library(terra)
+library(sf)
+library(tmap)
+library(openxlsx)
+
+
+# ======================================================================
+# 2. INPUT AND OUTPUT PATHS
+# ======================================================================
+
+# Paths below are relative to the project root. For another dataset, update
+# raster_dir, shp_path, clr_path, and output_dir; select the CLR for the same
+# collection as the rasters.
+
+# Input directory:
+# Contains MapBiomas Peru Collection 4 land-cover rasters in GeoTIFF format.
+# Expected filename format: coverage-YYYY.tif
+
+raster_dir <- "collection4/coverage/hap"
+
+
+# Study area:
+# Shapefile of Peru's territory above 2,500 masl, used as a broader envelope
+# of reference for the High Andean zone (above 4,500 masl).
+
+shp_path <- "study_area/PE_2500.shp"
+
+
+# Color legend:
+# MapBiomas Peru Collection 4 classification legend.
+# Contains class IDs, RGB colors, transparency values and hierarchical labels.
+
+clr_path <- "collection4/col_lulc_4.clr"
+
+
+# Output directory:
+# Stores the thematic maps and unified land-cover statistics.
+
+output_dir <- "collection4/analysis/coverage"
+
+
+# Create the output directory if it does not already exist.
+
+if (!dir.exists(output_dir)) {
+  dir.create(
+    output_dir,
+    recursive = TRUE
+  )
+}
+
+
+# Unified Excel output file.
+# Keep this workbook name consistent with the app's coverage data reader when
+# adapting the output structure.
+
+out_xlsx <- file.path(
+  output_dir,
+  "LULC_coverage.xlsx"
+)
+
+
+# ======================================================================
+# 3. PROCESSING CONFIGURATION
+# ======================================================================
+
+# Outputs to generate.
+#
+# "plots" : thematic maps only (PNG files).
+# "excel" : unified statistical table only (XLSX file).
+# "both"  : thematic maps and unified statistical table.
+#
+# The statistical calculations are always performed.
+# When "excel" is selected, the computationally intensive cartographic
+# aggregation, map rendering and figure export steps are skipped.
+
+outputs <- "excel"
+
+outputs <- match.arg(
+  outputs,
+  choices = c("plots", "excel", "both")
+)
+
+
+# Logical flags derived from the selected output option.
+
+make_plots <- outputs %in% c("plots", "both")
+
+make_excel <- outputs %in% c("excel", "both")
+
+
+# Retrieve all GeoTIFF files from the input directory.
+
+raster_paths <- list.files(
+  raster_dir,
+  pattern = "\\.tif$",
+  full.names = TRUE
+)
+
+raster_paths <- sort(raster_paths)
+
+
+# Stop execution if no raster files are available.
+
+if (length(raster_paths) == 0) {
+  stop("No .tif files were found in the specified directory.")
+}
+
+
+# Target number of cells for map visualization.
+# This parameter affects map rendering only, not statistical calculations.
+
+target_cells <- 4e6
+
+
+# Map export resolution in dots per inch (DPI).
+
+out_dpi <- 2500
+
+
+# ======================================================================
+# 4. MAPBIOMAS COLLECTION 4 CLASSIFICATION LEGEND
+# ======================================================================
+
+# Read the .clr file.
+#
+# Expected format:
+# ID  RED  GREEN  BLUE  ALPHA  HIERARCHICAL_LABEL
+#
+# Example:
+# 1 31 141 73 255 1. Forest formation
+# 3 31 141 73 255 1.1. Forest
+#
+# Class IDs, hierarchical names, categories and colors are obtained
+# directly from the CLR file to avoid duplicating classification metadata.
+
+
+if (!file.exists(clr_path)) {
+  stop("The specified .clr file was not found.")
+}
+
+
+clr_lines <- readLines(
+  clr_path,
+  encoding = "UTF-8"
+)
+
+clr_lines <- trimws(clr_lines)
+
+clr_lines <- clr_lines[
+  nzchar(clr_lines) &
+    !startsWith(clr_lines, "#")
+]
+
+
+# Parse individual CLR lines into structured records.
+
+parse_clr_line <- function(line) {
+  
+  fields <- regmatches(
+    line,
+    regexec(
+      "^([0-9]+)\\s+([0-9]+)\\s+([0-9]+)\\s+([0-9]+)\\s+([0-9]+)\\s+(.+)$",
+      line
+    )
+  )[[1]]
+  
+  if (length(fields) != 7) {
+    return(NULL)
+  }
+  
+  data.frame(
+    id = as.integer(fields[2]),
+    red = as.integer(fields[3]),
+    green = as.integer(fields[4]),
+    blue = as.integer(fields[5]),
+    alpha = as.integer(fields[6]),
+    label = fields[7],
+    stringsAsFactors = FALSE
+  )
+}
+
+
+clr_records <- lapply(
+  clr_lines,
+  parse_clr_line
+)
+
+
+# Validate the CLR structure.
+
+invalid_lines <- vapply(
+  clr_records,
+  is.null,
+  logical(1)
+)
+
+if (any(invalid_lines)) {
+  stop(
+    paste(
+      "Invalid CLR line(s):",
+      paste(which(invalid_lines), collapse = ", ")
+    )
+  )
+}
+
+
+# Combine all parsed records into a single classification table.
+
+clr_data <- do.call(
+  rbind,
+  clr_records
+)
+
+
+# Check that class IDs are unique.
+
+if (anyDuplicated(clr_data$id)) {
+  stop("Duplicate class IDs were found in the CLR file.")
+}
+
+
+# Preserve the original order of the CLR entries.
+
+clr_data$Order <- seq_len(
+  nrow(clr_data)
+)
+
+
+# Convert RGB values into hexadecimal color codes.
+
+clr_data$hex <- with(
+  clr_data,
+  rgb(
+    red,
+    green,
+    blue,
+    maxColorValue = 255
+  )
+)
+
+
+# Extract the hierarchical classification code.
+#
+# Examples:
+# 1. Forest formation                  -> 1.
+# 1.1. Forest                          -> 1.1.
+# 2.1.1. Lowland flooded grassland      -> 2.1.1.
+
+clr_data$hierarchy_code <- sub(
+  "\\s+.*$",
+  "",
+  clr_data$label
+)
+
+
+# Extract the main classification group.
+#
+# Example:
+# 2.1.1. Lowland flooded grassland -> main group ID = 2.
+
+clr_data$major_id <- as.integer(
+  sub(
+    "\\..*$",
+    "",
+    clr_data$hierarchy_code
+  )
+)
+
+
+# Extract the category name by removing its hierarchical numerical prefix.
+#
+# Example:
+# 2.1.1. Lowland flooded grassland -> Lowland flooded grassland.
+
+clr_data$Category <- sub(
+  "^[0-9]+(\\.[0-9]+)*\\.\\s*",
+  "",
+  clr_data$label
+)
+
+
+# Identify the main classification groups.
+#
+# These correspond to the first hierarchical level:
+# 1. Forest formation
+# 2. Natural non-forest formation
+# 3. Agricultural area
+# 4. Non-vegetated area
+# 5. Water body
+# 6. Not observed
+
+is_top_level <- grepl(
+  "^[0-9]+\\.$",
+  clr_data$hierarchy_code
+)
+
+
+# Build the lookup between main classification IDs and their names.
+
+class_lookup <- setNames(
+  clr_data$Category[is_top_level],
+  clr_data$major_id[is_top_level]
+)
+
+
+# Assign the corresponding main classification group to each category.
+
+clr_data$Class <- unname(
+  class_lookup[
+    as.character(clr_data$major_id)
+  ]
+)
+
+
+# Verify that all hierarchical categories have a corresponding main class.
+
+if (anyNA(clr_data$Class)) {
+  stop("Some CLR categories could not be assigned to a main classification group.")
+}
+
+
+# ======================================================================
+# 5. SUPPLEMENTARY CLASS ATTRIBUTES
+# ======================================================================
+
+# Natural / anthropogenic classification.
+#
+# This attribute is not included in the provided CLR legend.
+# Therefore, it is maintained separately as an analytical classification.
+#
+# These supplementary class-ID mappings are specific to the current collection.
+# Review and update both lists if the collection or analytical definitions change.
+
+natural_ids <- c(
+  3, 4, 5, 6,
+  11, 51, 82,
+  12, 13, 66, 70,
+  23, 92, 52, 61, 68,
+  33, 34
+)
+
+anthropogenic_ids <- c(
+  21, 9, 35, 40, 15,
+  24, 30, 25, 31
+)
+
+
+# Initialize all classes as not defined.
+
+clr_data$Natural_Anthropogenic <- "Not defined"
+
+
+# Assign natural classes.
+
+clr_data$Natural_Anthropogenic[
+  clr_data$id %in% natural_ids
+] <- "Natural"
+
+
+# Assign anthropogenic classes.
+
+clr_data$Natural_Anthropogenic[
+  clr_data$id %in% anthropogenic_ids
+] <- "Anthropogenic"
+
+
+# Final classification metadata.
+#
+# IDs, order, classes, categories and colors are derived exclusively
+# from the CLR file.
+
+class_meta <- clr_data[, c(
+  "id",
+  "Order",
+  "Class",
+  "Category",
+  "Natural_Anthropogenic",
+  "hex"
+)]
+
+
+# ======================================================================
+# 6. STUDY AREA PREPARATION
+# ======================================================================
+
+# Read the study area shapefile.
+
+study_area_sf <- st_read(
+  shp_path,
+  quiet = TRUE
+)
+
+
+# Validate the study area coordinate reference system.
+
+if (is.na(st_crs(study_area_sf))) {
+  stop("The study area shapefile has no defined CRS.")
+}
+
+
+# Validate study area geometries.
+
+valid_geom <- st_is_valid(study_area_sf)
+
+if (any(is.na(valid_geom) | !valid_geom)) {
+  stop("Invalid geometries were found in the study area shapefile.")
+}
+
+
+# ======================================================================
+# 7. TEMPORAL RASTER PROCESSING
+# ======================================================================
+
+# Store annual statistical results.
+
+statistics_list <- list()
+
+
+cat("Starting temporal-series processing...\n")
+
+
+# Process each raster independently.
+
+for (raster_path in raster_paths) {
+  
+  # ---------------------------------------------------------------------------
+  # 7.1. YEAR IDENTIFICATION
+  # ---------------------------------------------------------------------------
+  
+  filename <- basename(raster_path)
+  
+  year_val <- regmatches(
+    filename,
+    regexpr("[0-9]{4}", filename)
+  )
+  
+  if (length(year_val) == 0) {
+    stop(
+      paste(
+        "Could not identify a four-digit year in:",
+        filename
+      )
+    )
+  }
+  
+  
+  cat(
+    paste0(
+      "\nProcessing year: ",
+      year_val,
+      "\n"
+    )
+  )
+  
+  
+  # Map images use the LULC_ prefix. If it changes, keep the app's map-file
+  # matching convention and the README data layout aligned.
+  
+  out_image <- file.path(
+    output_dir,
+    paste0(
+      "LULC_",
+      year_val,
+      ".png"
+    )
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.2. RASTER LOADING AND STUDY AREA MASKING
+  # ---------------------------------------------------------------------------
+  
+  # Load the input raster.
+  
+  r <- rast(raster_path)
+  
+  
+  # Use the first layer if the input contains multiple layers.
+  
+  if (nlyr(r) > 1) {
+    r <- r[[1]]
+  }
+  
+  
+  # Verify that the raster has a defined CRS.
+  
+  if (is.na(crs(r)) || !nzchar(crs(r))) {
+    stop(
+      paste(
+        "The raster has no defined CRS:",
+        filename
+      )
+    )
+  }
+  
+  
+  # Reproject the study area to match the raster CRS.
+  
+  study_area_year <- st_transform(
+    study_area_sf,
+    crs(r)
+  )
+  
+  
+  # Convert the study area into a terra SpatVector object.
+  
+  study_area_vect <- vect(
+    study_area_year
+  )
+  
+  
+  # Crop the raster to the bounding extent of the study area.
+  
+  r <- crop(
+    r,
+    study_area_vect
+  )
+  
+  
+  # Mask cells outside the study area.
+  # touches = FALSE uses the cell-center inclusion rule.
+  
+  r <- mask(
+    r,
+    study_area_vect,
+    touches = FALSE
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.3. CLASS FREQUENCY AND AREA STATISTICS
+  # ---------------------------------------------------------------------------
+  
+  # Calculate class frequencies using the original raster resolution.
+  # These statistics are not affected by the aggregation used for mapping.
+  
+  counts <- as.data.frame(
+    freq(r)
+  )
+  
+  
+  # Retain valid raster class IDs and their corresponding pixel counts.
+  
+  counts <- counts[
+    !is.na(counts$value),
+    c("value", "count"),
+    drop = FALSE
+  ]
+  
+  
+  # Stop if no valid raster cells are available inside the study area.
+  
+  if (nrow(counts) == 0) {
+    stop(
+      paste(
+        "No valid raster cells were found inside the study area for:",
+        year_val
+      )
+    )
+  }
+  
+  
+  # Verify that all raster class IDs are represented in the CLR legend.
+  
+  unknown_ids <- setdiff(
+    counts$value,
+    class_meta$id
+  )
+  
+  if (length(unknown_ids) > 0) {
+    stop(
+      paste(
+        "Raster class IDs not found in the CLR:",
+        paste(unknown_ids, collapse = ", ")
+      )
+    )
+  }
+  
+  
+  # Calculate the area associated with each raster class.
+  #
+  # expanse() calculates the actual cell area considering the CRS.
+  # Results are expressed in square kilometres.
+  
+  area_stats <- as.data.frame(
+    expanse(
+      r,
+      unit = "km",
+      transform = TRUE,
+      byValue = TRUE
+    )
+  )
+  
+  
+  # Retain class IDs and their corresponding areas.
+  
+  if (!all(c("value", "area") %in% names(area_stats))) {
+    stop("Unexpected output structure from terra::expanse().")
+  }
+  
+  
+  area_stats <- area_stats[, c(
+    "value",
+    "area"
+  )]
+  
+  colnames(area_stats) <- c(
+    "value",
+    "Area_KM2"
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.4. INTEGRATION OF CLASSIFICATION AND STATISTICAL DATA
+  # ---------------------------------------------------------------------------
+  
+  # Join CLR metadata with class frequencies.
+  # all.x = TRUE retains every class defined in the CLR,
+  # including classes with zero observations in a given year.
+  
+  stats_df <- merge(
+    class_meta[, c(
+      "id",
+      "Order",
+      "Class",
+      "Category",
+      "Natural_Anthropogenic"
+    )],
+    
+    counts,
+    
+    by.x = "id",
+    by.y = "value",
+    
+    all.x = TRUE,
+    sort = FALSE
+  )
+  
+  
+  # Integrate the area associated with each class.
+  
+  stats_df <- merge(
+    stats_df,
+    area_stats,
+    
+    by.x = "id",
+    by.y = "value",
+    
+    all.x = TRUE,
+    sort = FALSE
+  )
+  
+  
+  # Restore the original CLR classification order.
+  
+  stats_df <- stats_df[
+    order(stats_df$Order),
+  ]
+  
+  
+  # Replace missing frequencies and areas with zero.
+  
+  stats_df$count[
+    is.na(stats_df$count)
+  ] <- 0
+  
+  stats_df$Area_KM2[
+    is.na(stats_df$Area_KM2)
+  ] <- 0
+  
+  
+  # Calculate the total mapped area inside the study area.
+  #
+  # The denominator includes all valid raster classes,
+  # including class ID 27 (Not observed).
+  
+  total_area <- sum(
+    stats_df$Area_KM2,
+    na.rm = TRUE
+  )
+  
+  
+  if (total_area <= 0) {
+    stop(
+      paste(
+        "Total mapped area is zero for year:",
+        year_val
+      )
+    )
+  }
+  
+  
+  # Calculate the percentage represented by each class.
+  
+  stats_df$Percentage <-
+    (stats_df$Area_KM2 / total_area) * 100
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.5. ANNUAL STATISTICAL TABLE
+  # ---------------------------------------------------------------------------
+  
+  # Construct the annual statistical dataset.
+  
+  final_df <- data.frame(
+    Year = as.numeric(year_val),
+    
+    stats_df[, c(
+      "Order",
+      "id",
+      "Class",
+      "Category",
+      "Natural_Anthropogenic",
+      "count",
+      "Area_KM2",
+      "Percentage"
+    )],
+    
+    check.names = FALSE
+  )
+  
+  
+  # Standardize output column names.
+  
+  colnames(final_df) <- c(
+    "Year",
+    "Order",
+    "ID",
+    "Class",
+    "Category",
+    "Natural_Anthropogenic",
+    "Pixel_Count",
+    "Area_KM2",
+    "Percentage"
+  )
+  
+  
+  # Store annual results for subsequent Excel integration.
+  
+  statistics_list[[year_val]] <- final_df
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.5.1. OUTPUT SELECTION CHECKPOINT
+  # ---------------------------------------------------------------------------
+  
+  # If only the Excel output was requested, the cartographic aggregation,
+  # legend construction, map rendering and export steps (7.6 - 7.9)
+  # are skipped. The statistics of the current year are already stored.
+  
+  if (!make_plots) {
+    
+    rm(
+      r,
+      study_area_year,
+      study_area_vect,
+      counts,
+      area_stats,
+      stats_df,
+      final_df
+    )
+    
+    gc()
+    
+    next
+  }
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.6. CARTOGRAPHIC RASTER AGGREGATION
+  # ---------------------------------------------------------------------------
+  
+  # Determine the aggregation factor required to approach target_cells.
+  #
+  # Aggregation is exclusively applied to map visualization.
+  
+  fact <- ceiling(
+    sqrt(ncell(r) / target_cells)
+  )
+  
+  
+  # Aggregate using the modal class within each aggregation block.
+  
+  r_agg <- if (fact > 1) {
+    
+    aggregate(
+      r,
+      fact = fact,
+      fun = "modal",
+      na.rm = TRUE
+    )
+    
+  } else {
+    r
+  }
+  
+  
+  # Identify the classes present in the aggregated raster.
+  
+  vals_present <- as.numeric(
+    freq(r_agg)$value
+  )
+  
+  
+  vals_present <- sort(
+    unique(
+      na.omit(vals_present)
+    )
+  )
+  
+  
+  # Retrieve the corresponding CLR metadata.
+  
+  map_meta <- class_meta[
+    class_meta$id %in% vals_present,
+  ]
+  
+  
+  map_meta <- map_meta[
+    order(map_meta$Order),
+  ]
+  
+  
+  # Define raster categories using the CLR labels.
+  
+  levels(r_agg) <- data.frame(
+    id = map_meta$id,
+    Category = map_meta$Category
+  )
+  
+  
+  # Construct the categorical color palette directly from the CLR.
+  
+  strict_palette <- setNames(
+    map_meta$hex,
+    map_meta$Category
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.7. MAP LEGEND CONSTRUCTION
+  # ---------------------------------------------------------------------------
+  
+  # Identify the main classification groups in their CLR order.
+  
+  class_order <- unique(
+    map_meta$Class
+  )
+  
+  
+  # Split the legend categories by their main classification groups.
+  
+  legend_blocks <- split(
+    map_meta,
+    factor(
+      map_meta$Class,
+      levels = class_order
+    )
+  )
+  
+  
+  # Generate one legend block per main classification group.
+  
+  legend_layers <- lapply(
+    names(legend_blocks),
+    function(cls) {
+      
+      df_cls <- legend_blocks[[cls]]
+      
+      tm_add_legend(
+        type = "fill",
+        title = cls,
+        labels = df_cls$Category,
+        fill = df_cls$hex,
+        position = tm_pos_in("left", "bottom"),
+        frame = FALSE,
+        bg.alpha = 0.5,
+        text.size = 0.45,
+        title.size = 0.6,
+        border.col = NA,
+        lwd = 0
+      )
+    }
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.8. THEMATIC MAP CONSTRUCTION
+  # ---------------------------------------------------------------------------
+  
+  # Base map:
+  # The study area is displayed in grey beneath the land-cover raster.
+  
+  map_base <- tm_shape(study_area_year) +
+    tm_fill(
+      fill = "#d6d9d6"
+    ) +
+    
+    tm_shape(r_agg) +
+    tm_raster(
+      col.scale = tm_scale_categorical(
+        values = strict_palette
+      ),
+      
+      col.legend = tm_legend(
+        title = "LULC Classification",
+        show = FALSE
+      )
+    ) +
+    
+    tm_layout(
+      main.title = paste("LULC", year_val),
+      main.title.size = 1.1,
+      main.title.fontface = "bold",
+      frame = FALSE,
+      component.stack = "vertical"
+    )
+  
+  
+  # Additional legend identifying the study area.
+  
+  legend_study_area <- tm_add_legend(
+    type = "fill",
+    labels = "> 2500 masl",
+    fill = "#d6d9d6",
+    position = tm_pos_in("left", "bottom"),
+    frame = FALSE,
+    bg.alpha = 0.5,
+    text.size = 0.45,
+    title.size = 0.6,
+    border.col = NA,
+    lwd = 0
+  )
+  
+  
+  # Combine the map, classification legends, and cartographic elements.
+  
+  mapa <- Reduce(
+    `+`,
+    legend_layers,
+    init = map_base
+  ) +
+    legend_study_area +
+    
+    tm_compass(
+      type = "radar",
+      position = tm_pos_in("left", "bottom"),
+      show.labels = TRUE,
+      size = 1
+    ) +
+    
+    tm_scalebar(
+      position = tm_pos_in(0.08, 0.06),
+      breaks = c(0, 100, 200),
+      text.size = 0.8
+    )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.9. MAP EXPORT
+  # ---------------------------------------------------------------------------
+  
+  cat(
+    paste0(
+      "Exporting map ",
+      year_val,
+      "...\n"
+    )
+  )
+  
+  
+  tmap_save(
+    mapa,
+    filename = out_image,
+    dpi = out_dpi,
+    height = 10,
+    width = 7,
+    units = "in"
+  )
+  
+}
+
+
+# ======================================================================
+# 8. UNIFIED TEMPORAL STATISTICS EXPORT
+# ======================================================================
+
+# Verify that at least one raster was successfully processed.
+
+if (length(statistics_list) == 0) {
+  stop("No valid rasters were processed.")
+}
+
+
+# Export the unified statistics only if the Excel output was requested.
+
+if (make_excel) {
+  
+  cat("\nGenerating unified Excel file...\n")
+  
+  
+  # Combine the annual statistical tables into a single dataset.
+  
+  df_unified <- do.call(
+    rbind,
+    statistics_list
+  )
+  
+  
+  # Reset row names.
+  
+  rownames(df_unified) <- NULL
+  
+  
+  # Export the complete temporal series to Excel.
+  
+  write.xlsx(
+    df_unified,
+    out_xlsx,
+    overwrite = TRUE
+  )
+  
+}
+
+
+# ======================================================================
+# 9. PROCESSING SUMMARY
+# ======================================================================
+
+cat("\nProcessing completed successfully.\n")
+
+cat(
+  paste0(
+    "Selected output: ",
+    outputs,
+    "\n"
+  )
+)
+
+cat(
+  paste0(
+    "Processed raster files: ",
+    length(statistics_list),
+    "\n"
+  )
+)
+
+cat(
+  paste0(
+    "Outputs saved in: ",
+    output_dir,
+    "\n"
+  )
+)
+
+if (make_excel) {
+  
+  cat(
+    paste0(
+      "Unified statistics: ",
+      out_xlsx,
+      "\n"
+    )
+  )
+  
+}
+```
+
+
+
+# Area-Based LULC Transition Analysis and Sankey Mapping {#sec-s4}
+
+Encoded transition rasters, the matching collection legend, and a study-area boundary for map context are used to count class-to-class changes, derive mapped areas and area shares, and identify configured glacier-class loss and transitions into the mining class. The workflow exports a unified transition workbook and, when plots are selected, endpoint maps and static Sankey-style alluvial figures. The workbook feeds the app's Transitions panel; endpoint maps can be loaded in Map Viewer.
+
+```{r}
+#| eval: false
+# ======================================================================
+# 1. LIBRARIES
+# ======================================================================
+
+library(terra)
+library(sf)
+library(tmap)
+
+library(dplyr)
+library(ggplot2)
+library(ggalluvial)
+library(cowplot)
+
+library(writexl)
+
+
+# ======================================================================
+# 2. INPUT AND OUTPUT PATHS
+# ======================================================================
+
+# Paths below are relative to the project root. For another dataset, update
+# raster_dir, shp_path, clr_path, and output_dir together; the CLR must match
+# the collection used to create the transition rasters.
+
+# Input directory:
+# Contains MapBiomas Collection 4 transition rasters in GeoTIFF format.
+# Expected filename format: transition_YYYY_YYYY.tif
+# The script also accepts filenames using the prefix "transicion_".
+# If Script 2's output prefix changes, update the accepted filename patterns
+# in this workflow while retaining any legacy prefix needed by existing files.
+
+raster_dir <- "collection4/transitions/hap"
+
+
+# Study area:
+# Shapefile of Peru's territory above 2,500 masl.
+
+shp_path <- "study_area/PE_2500.shp"
+
+
+# Classification legend:
+# MapBiomas Peru Collection 4 CLR file.
+# Contains class IDs, RGB colors, transparency and hierarchical labels.
+
+clr_path <- "collection4/col_lulc_4.clr"
+
+
+# Output directory:
+# Stores transition maps and unified statistical results.
+
+output_dir <- "collection4/analysis/transitions"
+
+
+# Create the output directory if it does not already exist.
+
+if (!dir.exists(output_dir)) {
+  dir.create(
+    output_dir,
+    recursive = TRUE
+  )
+}
+
+
+# ======================================================================
+# 3. PROCESSING CONFIGURATION
+# ======================================================================
+
+# Outputs to generate.
+#
+# "plots" : transition maps and alluvial diagrams only (PNG files).
+# "excel" : unified statistical table only (XLSX file).
+# "both"  : transition maps, alluvial diagrams and unified statistical table.
+#
+# The statistical calculations are always performed, because they are required
+# by both the alluvial diagrams and the Excel export.
+# When "excel" is selected, the computationally intensive cartographic
+# aggregation, map rendering and figure export steps are skipped.
+
+outputs <- "exel"
+
+outputs <- match.arg(
+  outputs,
+  choices = c("plots", "excel", "both")
+)
+
+
+# Logical flags derived from the selected output option.
+
+make_plots <- outputs %in% c("plots", "both")
+
+make_excel <- outputs %in% c("excel", "both")
+
+
+# Target number of cells for transition map visualization.
+# This parameter affects map rendering only, not statistical calculations.
+
+target_cells <- 4e6
+
+
+# Map export resolution in dots per inch (DPI).
+
+out_dpi <- 1000
+
+
+# Retrieve and sort all GeoTIFF files from the input directory.
+
+raster_files <- sort(
+  list.files(
+    raster_dir,
+    pattern = "\\.tif$",
+    full.names = TRUE
+  )
+)
+
+
+# Stop execution if no transition rasters are available.
+
+if (length(raster_files) == 0) {
+  stop("No .tif files were found in the specified directory.")
+}
+
+
+# ======================================================================
+# 4. MAPBIOMAS COLLECTION 4 CLASSIFICATION LEGEND
+# ======================================================================
+
+# Read the CLR file.
+#
+# Expected format:
+# ID  RED  GREEN  BLUE  ALPHA  HIERARCHICAL_LABEL
+#
+# Example:
+# 1 31 141 73 255 1. Forest formation
+# 3 31 141 73 255 1.1. Forest
+#
+# All classification metadata are extracted directly from the CLR file.
+# No class IDs, category names or colors are manually duplicated in this script.
+
+
+if (!file.exists(clr_path)) {
+  stop("The specified .clr file was not found.")
+}
+
+
+# Read CLR lines.
+
+clr_lines <- readLines(
+  clr_path,
+  encoding = "UTF-8"
+)
+
+clr_lines <- trimws(clr_lines)
+
+clr_lines <- clr_lines[
+  nzchar(clr_lines) &
+    !grepl("^#", clr_lines)
+]
+
+
+# Parse the CLR structure into a data frame.
+# The final field contains the complete hierarchical classification label.
+
+clr_data <- utils::strcapture(
+  pattern = paste0(
+    "^\\s*(\\d+)\\s+",
+    "(\\d+)\\s+",
+    "(\\d+)\\s+",
+    "(\\d+)\\s+",
+    "(\\d+)\\s+",
+    "(.+?)\\s*$"
+  ),
+  
+  x = clr_lines,
+  
+  proto = data.frame(
+    id = integer(),
+    red = integer(),
+    green = integer(),
+    blue = integer(),
+    alpha = integer(),
+    label = character()
+  ),
+  
+  perl = TRUE
+)
+
+
+# Validate the CLR structure.
+
+if (
+  nrow(clr_data) != length(clr_lines) ||
+  anyNA(clr_data)
+) {
+  stop("The CLR file contains invalid or incomplete entries.")
+}
+
+
+# Verify that class IDs are unique.
+
+if (anyDuplicated(clr_data$id)) {
+  stop("Duplicate class IDs were found in the CLR file.")
+}
+
+
+# Verify that RGB and alpha values are within the valid range.
+
+if (
+  any(
+    clr_data[, c("red", "green", "blue", "alpha")] < 0 |
+    clr_data[, c("red", "green", "blue", "alpha")] > 255
+  )
+) {
+  stop("Invalid RGB or alpha values were found in the CLR file.")
+}
+
+
+# Preserve the original order of the CLR entries.
+
+clr_data$Order <- seq_len(
+  nrow(clr_data)
+)
+
+
+# Convert RGB and alpha values into hexadecimal color codes.
+
+clr_data$hex <- with(
+  clr_data,
+  
+  rgb(
+    red,
+    green,
+    blue,
+    alpha = alpha,
+    maxColorValue = 255
+  )
+)
+
+
+# ---------------------------------------------------------------------------
+# 4.1. HIERARCHICAL CLASSIFICATION
+# ---------------------------------------------------------------------------
+
+# Extract the hierarchical numerical code from each CLR label.
+#
+# Examples:
+# 1. Forest formation                  -> 1.
+# 1.1. Forest                          -> 1.1.
+# 2.1.1. Lowland flooded grassland      -> 2.1.1.
+
+clr_data$hierarchy_code <- sub(
+  "\\s+.*$",
+  "",
+  clr_data$label
+)
+
+
+# Extract the category name without its numerical hierarchy.
+#
+# Examples:
+# 1. Forest formation                  -> Forest formation
+# 1.1. Forest                          -> Forest
+# 2.1.1. Lowland flooded grassland      -> Lowland flooded grassland
+
+clr_data$Category <- sub(
+  "^[0-9]+(\\.[0-9]+)*\\.\\s*",
+  "",
+  clr_data$label
+)
+
+
+# Extract the first hierarchical level.
+#
+# Examples:
+# 1.1. Forest                          -> 1
+# 2.1.1. Lowland flooded grassland      -> 2
+# 3.5. Pasture                         -> 3
+
+clr_data$major_id <- as.integer(
+  sub(
+    "\\..*$",
+    "",
+    clr_data$hierarchy_code
+  )
+)
+
+
+# Identify the main classification groups.
+#
+# Main groups have a single numerical level:
+# 1. Forest formation
+# 2. Natural non-forest formation
+# 3. Agricultural area
+# 4. Non-vegetated area
+# 5. Water body
+# 6. Not observed
+
+is_top_level <- grepl(
+  "^[0-9]+\\.$",
+  clr_data$hierarchy_code
+)
+
+
+# Create a lookup table linking the main hierarchical levels
+# to their corresponding classification group names.
+
+class_lookup <- setNames(
+  clr_data$Category[is_top_level],
+  clr_data$major_id[is_top_level]
+)
+
+
+# Assign the corresponding main classification group to each category.
+
+clr_data$Class <- unname(
+  class_lookup[
+    as.character(clr_data$major_id)
+  ]
+)
+
+
+# Validate the hierarchical classification.
+
+if (anyNA(clr_data$Class)) {
+  stop("Some CLR categories could not be assigned to a main classification group.")
+}
+
+
+# Verify that category names are unique.
+# Unique names are required to construct unambiguous color palettes.
+
+if (anyDuplicated(clr_data$Category)) {
+  stop("Duplicate category names were found in the CLR file.")
+}
+
+
+# ======================================================================
+# 5. SUPPLEMENTARY CLASS ATTRIBUTES
+# ======================================================================
+
+# Natural / anthropogenic classification.
+#
+# This attribute is not included in the MapBiomas CLR file.
+# Therefore, it is maintained separately as a supplementary analytical
+# classification.
+#
+# The following class IDs correspond to the current Collection 4 classification.
+# Review and update both lists when the collection or analytical definitions change.
+
+natural_ids <- c(
+  3, 4, 5, 6,
+  11, 51, 82,
+  12, 13, 66, 70,
+  23, 92, 52, 61, 68,
+  33, 34
+)
+
+
+anthropogenic_ids <- c(
+  21, 9, 35, 40, 15,
+  24, 30, 25, 31
+)
+
+
+# Verify that the supplementary classification does not contain
+# overlapping or undefined class IDs.
+
+if (length(intersect(natural_ids, anthropogenic_ids)) > 0) {
+  stop("Some class IDs have conflicting natural/anthropogenic assignments.")
+}
+
+
+missing_attribute_ids <- setdiff(
+  c(natural_ids, anthropogenic_ids),
+  clr_data$id
+)
+
+if (length(missing_attribute_ids) > 0) {
+  stop(
+    paste(
+      "Supplementary class IDs not found in the CLR:",
+      paste(missing_attribute_ids, collapse = ", ")
+    )
+  )
+}
+
+
+# Assign the supplementary classification.
+
+clr_data$Natural_Anthropogenic <- "Not defined"
+
+clr_data$Natural_Anthropogenic[
+  clr_data$id %in% natural_ids
+] <- "Natural"
+
+clr_data$Natural_Anthropogenic[
+  clr_data$id %in% anthropogenic_ids
+] <- "Anthropogenic"
+
+
+# Final classification metadata.
+# All class names, categories, hierarchical groups and colors come from the CLR.
+
+class_meta <- clr_data %>%
+  transmute(
+    id,
+    Order,
+    Class,
+    Category,
+    Natural_Anthropogenic,
+    hex
+  )
+
+
+# Define the category order and the corresponding color palette.
+
+category_order <- class_meta$Category
+
+strict_palette <- setNames(
+  class_meta$hex,
+  class_meta$Category
+)
+
+
+# ======================================================================
+# 6. STUDY AREA PREPARATION
+# ======================================================================
+
+# Read the study area shapefile.
+
+peru <- st_read(
+  shp_path,
+  quiet = TRUE
+)
+
+
+# Verify that the study area has a defined coordinate reference system.
+
+if (is.na(st_crs(peru))) {
+  stop("The study area shapefile has no defined CRS.")
+}
+
+
+# ======================================================================
+# 7. CARTOGRAPHIC MAP GENERATION
+# ======================================================================
+
+create_map <- function(
+    r_layer,
+    year_label,
+    peru_proj
+) {
+  
+  # ---------------------------------------------------------------------------
+  # 7.1. IDENTIFY CLASSES PRESENT IN THE RASTER
+  # ---------------------------------------------------------------------------
+  
+  # Retrieve the unique raster class values without loading all cell values.
+  
+  vals_present <- terra::freq(r_layer)$value
+  
+  vals_present <- sort(
+    unique(
+      as.numeric(
+        vals_present[!is.na(vals_present)]
+      )
+    )
+  )
+  
+  
+  # Verify that all raster class IDs are represented in the CLR.
+  
+  unknown_ids <- setdiff(
+    vals_present,
+    class_meta$id
+  )
+  
+  if (length(unknown_ids) > 0) {
+    stop(
+      paste(
+        "Raster class IDs not found in the CLR:",
+        paste(unknown_ids, collapse = ", ")
+      )
+    )
+  }
+  
+  
+  # Retrieve the metadata of the classes present in the raster.
+  
+  map_meta <- class_meta %>%
+    filter(id %in% vals_present) %>%
+    arrange(Order)
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.2. ASSIGN CATEGORICAL RASTER LEVELS
+  # ---------------------------------------------------------------------------
+  
+  # Assign the class IDs and their corresponding CLR category names.
+  
+  levels(r_layer) <- data.frame(
+    ID = map_meta$id,
+    Category = map_meta$Category
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.3. CLASSIFICATION LEGEND
+  # ---------------------------------------------------------------------------
+  
+  # Group the legend categories according to their main classification.
+  
+  class_order <- unique(
+    map_meta$Class
+  )
+  
+  legend_blocks <- split(
+    map_meta,
+    factor(
+      map_meta$Class,
+      levels = class_order
+    )
+  )
+  
+  
+  # Generate one legend block for each main classification group.
+  
+  legend_layers <- lapply(
+    names(legend_blocks),
+    
+    function(cls) {
+      
+      df_cls <- legend_blocks[[cls]]
+      
+      tm_add_legend(
+        type = "fill",
+        title = cls,
+        labels = df_cls$Category,
+        fill = df_cls$hex,
+        position = tm_pos_in("left", "bottom"),
+        frame = FALSE,
+        bg.alpha = 0.5,
+        text.size = 0.45,
+        title.size = 0.6,
+        border.col = NA,
+        lwd = 0
+      )
+    }
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.4. BASE MAP
+  # ---------------------------------------------------------------------------
+  
+  map_base <- tm_shape(peru_proj) +
+    tm_fill(
+      fill = "#d6d9d6"
+    ) +
+    
+    tm_shape(r_layer) +
+    tm_raster(
+      col.scale = tm_scale_categorical(
+        values = strict_palette
+      ),
+      
+      col.legend = tm_legend(
+        title = "LULC Classification",
+        show = FALSE
+      )
+    ) +
+    
+    tm_layout(
+      main.title = paste(
+        "LULC",
+        year_label
+      ),
+      
+      main.title.size = 1.1,
+      main.title.fontface = "bold",
+      frame = FALSE,
+      component.stack = "vertical",
+      outer.margins = c(0, 0, 0, 0),
+      inner.margins = c(0, 0, 0, 0)
+    )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.5. STUDY AREA LEGEND
+  # ---------------------------------------------------------------------------
+  
+  shp_legend <- tm_add_legend(
+    type = "fill",
+    labels = "> 2500 masl",
+    fill = "#d6d9d6",
+    position = tm_pos_in("left", "bottom"),
+    frame = FALSE,
+    bg.alpha = 0.5,
+    text.size = 0.45,
+    title.size = 0.6,
+    border.col = NA,
+    lwd = 0
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 7.6. FINAL MAP COMPOSITION
+  # ---------------------------------------------------------------------------
+  
+  map_final <- Reduce(
+    `+`,
+    legend_layers,
+    init = map_base
+  ) +
+    
+    shp_legend +
+    
+    tm_compass(
+      type = "radar",
+      position = tm_pos_in("left", "bottom"),
+      show.labels = TRUE,
+      size = 1
+    ) +
+    
+    tm_scalebar(
+      position = tm_pos_in(-0.3, -0.317),
+      breaks = c(0, 100, 200),
+      text.size = 0.9
+    )
+  
+  
+  return(map_final)
+  
+}
+
+
+# ======================================================================
+# 8. TEMPORAL TRANSITION PROCESSING
+# ======================================================================
+
+# Store the statistical results of all transition periods.
+
+all_transitions_stats <- list()
+
+
+cat("Starting transition-series processing...\n")
+
+
+# Process each transition raster independently.
+
+for (raster_path in raster_files) {
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.1. IDENTIFY TRANSITION YEARS
+  # ---------------------------------------------------------------------------
+  
+  filename <- basename(raster_path)
+  
+  years_match <- regmatches(
+    filename,
+    
+    regexec(
+      "([0-9]{4})_([0-9]{4})",
+      filename
+    )
+  )[[1]]
+  
+  
+  # Skip files whose filenames do not contain a valid year pair.
+  
+  if (length(years_match) != 3) {
+    
+    warning(
+      paste(
+        "No transition years detected in:",
+        filename
+      )
+    )
+    
+    next
+  }
+  
+  
+  year1 <- years_match[2]
+  year2 <- years_match[3]
+  
+  
+  cat(
+    paste0(
+      "\nProcessing transition: ",
+      year1,
+      " - ",
+      year2,
+      "\n"
+    )
+  )
+  
+  
+  # Map filenames use the LULC_Transition_ prefix. If it changes, keep the
+  # app's transition-map filename convention and README data layout aligned.
+  
+  out_image <- file.path(
+    output_dir,
+    paste0(
+      "LULC_Transition_",
+      year1,
+      "_",
+      year2,
+      ".png"
+    )
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.2. LOAD TRANSITION RASTER
+  # ---------------------------------------------------------------------------
+  
+  r_trans <- rast(raster_path)
+  
+  
+  # Use the first band if the input contains multiple layers.
+  
+  if (nlyr(r_trans) > 1) {
+    r_trans <- r_trans[[1]]
+  }
+  
+  
+  # Verify that the transition raster has a defined CRS.
+  
+  if (is.na(crs(r_trans)) || !nzchar(crs(r_trans))) {
+    stop(
+      paste(
+        "The transition raster has no defined CRS:",
+        filename
+      )
+    )
+  }
+  
+  
+  # Reproject the study area to the transition raster CRS.
+  
+  peru_proj <- st_transform(
+    peru,
+    crs(r_trans)
+  )
+  
+  
+  # IMPORTANT:
+  # Transition rasters in raster_dir are expected to have been generated
+  # from the previously clipped High Andean land-cover rasters.
+  # Their valid cells should therefore already correspond to the study area.
+  # The shapefile is used below for cartographic representation.
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.3. TRANSITION FREQUENCY AND AREA STATISTICS
+  # ---------------------------------------------------------------------------
+  
+  # Calculate the frequency of each transition code.
+  # NoData cells are excluded.
+  
+  counts <- terra::freq(
+    r_trans
+  ) %>%
+    
+    as.data.frame() %>%
+    
+    filter(
+      !is.na(value),
+      value != 0
+    ) %>%
+    
+    transmute(
+      Transition_ID = as.numeric(value),
+      Pixel_Count = as.numeric(count)
+    )
+  
+  
+  # Skip rasters without valid transition observations.
+  
+  if (nrow(counts) == 0) {
+    
+    warning(
+      paste(
+        "No valid transitions found in:",
+        filename
+      )
+    )
+    
+    next
+  }
+  
+  
+  # Verify that transition codes are integers.
+  
+  if (
+    any(!is.finite(counts$Transition_ID)) ||
+    any(counts$Transition_ID != floor(counts$Transition_ID))
+  ) {
+    stop(
+      paste(
+        "Invalid transition codes found in:",
+        filename
+      )
+    )
+  }
+  
+  
+  # Calculate the actual area of each transition class.
+  #
+  # terra::expanse() accounts for the raster CRS and calculates the
+  # surface area of cells associated with each unique transition value.
+  #
+  # This avoids assuming a constant pixel area of 30 x 30 metres.
+  
+  area_stats <- terra::expanse(
+    r_trans,
+    unit = "km",
+    transform = TRUE,
+    byValue = TRUE
+  ) %>%
+    
+    as.data.frame() %>%
+    
+    filter(
+      !is.na(value),
+      value != 0
+    ) %>%
+    
+    transmute(
+      Transition_ID = as.numeric(value),
+      Area_KM2 = as.numeric(area)
+    )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.4. DECODE TRANSITION IDENTIFIERS
+  # ---------------------------------------------------------------------------
+  
+  # Transition encoding:
+  #
+  # Transition_ID = (Initial class ID * 100) + Final class ID
+  #
+  # Initial class ID = floor(Transition_ID / 100)
+  # Final class ID   = Transition_ID %% 100
+  #
+  # This encoding is compatible with MapBiomas Collection 4,
+  # whose class IDs are all smaller than 100.
+  
+  
+  stats_df <- counts %>%
+    
+    left_join(
+      area_stats,
+      by = "Transition_ID"
+    ) %>%
+    
+    mutate(
+      ID_Y1 = as.integer(
+        floor(Transition_ID / 100)
+      ),
+      
+      ID_Y2 = as.integer(
+        Transition_ID %% 100
+      )
+    )
+  
+  
+  # Verify that both class IDs are present in the CLR.
+  
+  used_ids <- unique(
+    c(
+      stats_df$ID_Y1,
+      stats_df$ID_Y2
+    )
+  )
+  
+  unknown_ids <- setdiff(
+    used_ids,
+    class_meta$id
+  )
+  
+  if (length(unknown_ids) > 0) {
+    stop(
+      paste(
+        "Transition raster contains class IDs not found in the CLR:",
+        paste(unknown_ids, collapse = ", ")
+      )
+    )
+  }
+  
+  
+  # Verify that all transition codes have a corresponding area calculation.
+  
+  if (anyNA(stats_df$Area_KM2)) {
+    stop(
+      paste(
+        "Some transition codes have no associated area:",
+        filename
+      )
+    )
+  }
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.5. JOIN TRANSITION CLASSES WITH CLR METADATA
+  # ---------------------------------------------------------------------------
+  
+  # Prepare the metadata for the initial-year classes.
+  
+  meta_y1 <- class_meta %>%
+    transmute(
+      ID_Y1 = id,
+      Order_Y1 = Order,
+      Class_Y1 = Class,
+      Category_Y1 = Category,
+      Natural_Anthropogenic_Y1 = Natural_Anthropogenic
+    )
+  
+  
+  # Prepare the metadata for the final-year classes.
+  
+  meta_y2 <- class_meta %>%
+    transmute(
+      ID_Y2 = id,
+      Order_Y2 = Order,
+      Class_Y2 = Class,
+      Category_Y2 = Category,
+      Natural_Anthropogenic_Y2 = Natural_Anthropogenic
+    )
+  
+  
+  # Join the CLR metadata for both temporal endpoints.
+  
+  stats_df <- stats_df %>%
+    
+    left_join(
+      meta_y1,
+      by = "ID_Y1"
+    ) %>%
+    
+    left_join(
+      meta_y2,
+      by = "ID_Y2"
+    )
+  
+  
+  # Verify successful metadata integration.
+  
+  if (
+    anyNA(stats_df$Category_Y1) ||
+    anyNA(stats_df$Category_Y2)
+  ) {
+    stop(
+      paste(
+        "Some transition classes could not be matched with the CLR:",
+        filename
+      )
+    )
+  }
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.6. TRANSITION INDICATORS AND RELATIVE AREA
+  # ---------------------------------------------------------------------------
+  
+  # Calculate the total mapped transition area.
+  
+  total_area <- sum(
+    stats_df$Area_KM2,
+    na.rm = TRUE
+  )
+  
+  
+  if (!is.finite(total_area) || total_area <= 0) {
+    stop(
+      paste(
+        "Total transition area is zero or invalid for:",
+        filename
+      )
+    )
+  }
+  
+  
+  stats_df <- stats_df %>%
+    
+    mutate(
+      
+      # Percentage of each transition relative to the total mapped area.
+      
+      Percentage = (
+        Area_KM2 / total_area
+      ) * 100,
+      
+      
+      # Glacier reduction:
+      # Identifies transitions from glacier (ID 34) to another class. This ID
+      # is collection-specific; verify it against the selected CLR if adapting.
+      
+      Reduce_Glacier = if_else(
+        ID_Y1 == 34 & ID_Y2 != 34,
+        "Yes",
+        "No"
+      ),
+      
+      
+      # Mining expansion:
+      # Identifies transitions from another class to mining (ID 30). This ID
+      # is collection-specific; verify it against the selected CLR if adapting.
+      
+      Add_Mining = if_else(
+        ID_Y1 != 30 & ID_Y2 == 30,
+        "Yes",
+        "No"
+      ),
+      
+      
+      # Temporal comparison metadata.
+      
+      Transition_Period = paste0(
+        year1,
+        "-",
+        year2
+      ),
+      
+      Year_Start = year1,
+      
+      Year_End = year2
+    ) %>%
+    
+    arrange(
+      Order_Y1,
+      Order_Y2
+    )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.7. FINAL TRANSITION STATISTICAL TABLE
+  # ---------------------------------------------------------------------------
+  
+  # Select and organize the final statistical variables.
+  
+  final_df <- stats_df %>%
+    
+    select(
+      Transition_Period,
+      Year_Start,
+      Year_End,
+      
+      Order_Y1,
+      ID_Y1,
+      Class_Y1,
+      Category_Y1,
+      Natural_Anthropogenic_Y1,
+      
+      Order_Y2,
+      ID_Y2,
+      Class_Y2,
+      Category_Y2,
+      Natural_Anthropogenic_Y2,
+      
+      Pixel_Count,
+      Area_KM2,
+      Percentage,
+      
+      Reduce_Glacier,
+      Add_Mining
+    )
+  
+  
+  # Store the results of the current transition period.
+  
+  period_key <- paste0(
+    year1,
+    "_",
+    year2
+  )
+  
+  if (period_key %in% names(all_transitions_stats)) {
+    stop(
+      paste(
+        "Duplicate transition period detected:",
+        period_key
+      )
+    )
+  }
+  
+  all_transitions_stats[[period_key]] <- final_df
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.7.1. OUTPUT SELECTION CHECKPOINT
+  # ---------------------------------------------------------------------------
+  
+  # If only the Excel output was requested, the cartographic aggregation,
+  # map rendering, alluvial diagram and figure export steps (8.8 - 8.14)
+  # are skipped. The statistics of the current period are already stored.
+  
+  if (!make_plots) {
+    
+    rm(
+      r_trans,
+      stats_df,
+      counts,
+      area_stats,
+      final_df
+    )
+    
+    gc()
+    
+    next
+  }
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.8. CARTOGRAPHIC AGGREGATION
+  # ---------------------------------------------------------------------------
+  
+  # Calculate the aggregation factor required to approach target_cells.
+  #
+  # Aggregation is performed exclusively for map visualization.
+  # All statistical calculations above use the original raster resolution.
+  
+  fact <- ceiling(
+    sqrt(
+      ncell(r_trans) / target_cells
+    )
+  )
+  
+  
+  # Aggregate using the modal transition code within each block.
+  
+  r_agg_trans <- if (fact > 1) {
+    
+    aggregate(
+      r_trans,
+      fact = fact,
+      fun = "modal",
+      na.rm = TRUE
+    )
+    
+  } else {
+    r_trans
+  }
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.9. RECOVER INITIAL AND FINAL LAND-COVER MAPS
+  # ---------------------------------------------------------------------------
+  
+  # Decode the aggregated transition raster into its two temporal components.
+  #
+  # Zero values are preserved as NoData.
+  #
+  # Both maps are derived from the same aggregated transition raster,
+  # ensuring that they represent the same dominant transition in each block.
+  
+  r_y1 <- terra::ifel(
+    r_agg_trans == 0,
+    NA,
+    floor(r_agg_trans / 100)
+  )
+  
+  
+  r_y2 <- terra::ifel(
+    r_agg_trans == 0,
+    NA,
+    r_agg_trans %% 100
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.10. INITIAL AND FINAL YEAR MAPS
+  # ---------------------------------------------------------------------------
+  
+  map_y1 <- create_map(
+    r_y1,
+    year1,
+    peru_proj
+  )
+  
+  
+  map_y2 <- create_map(
+    r_y2,
+    year2,
+    peru_proj
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.11. SANKEY DATA PREPARATION
+  # ---------------------------------------------------------------------------
+  
+  # Prepare the transition dataset for the alluvial diagram.
+  
+  sankey_data <- final_df %>%
+    
+    filter(
+      !is.na(Category_Y1),
+      !is.na(Category_Y2)
+    ) %>%
+    
+    mutate(
+      
+      Category_Y1 = factor(
+        Category_Y1,
+        levels = category_order
+      ),
+      
+      Category_Y2 = factor(
+        Category_Y2,
+        levels = category_order
+      )
+    )
+  
+  
+  if (nrow(sankey_data) == 0) {
+    stop(
+      paste(
+        "No valid alluvial data available for:",
+        filename
+      )
+    )
+  }
+  
+  
+  # Calculate the total area represented by the alluvial flows.
+  
+  total_y <- sum(
+    sankey_data$Area_KM2,
+    na.rm = TRUE
+  )
+  
+  
+  # Determine the vertical axis maximum.
+  # It must accommodate the total area of all flows, not just the
+  # largest individual transition.
+  
+  y_max <- max(
+    70000,
+    
+    ceiling(
+      total_y / 10000
+    ) * 10000
+  )
+  
+  
+  # Define the vertical axis intervals.
+  
+  y_breaks <- seq(
+    0,
+    y_max,
+    by = 10000
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.12. SANKEY / ALLUVIAL DIAGRAM
+  # ---------------------------------------------------------------------------
+  
+  sankey_plot <- ggplot(
+    
+    sankey_data,
+    
+    aes(
+      axis1 = Category_Y1,
+      axis2 = Category_Y2,
+      y = Area_KM2
+    )
+    
+  ) +
+    
+    geom_alluvium(
+      aes(fill = Category_Y1),
+      width = 1/12,
+      alpha = 0.8
+    ) +
+    
+    geom_stratum(
+      aes(fill = after_stat(stratum)),
+      width = 1/12,
+      color = NA
+    ) +
+    
+    annotate(
+      "segment",
+      x = 1 - 1/24,
+      xend = 1 - 1/24,
+      y = 0,
+      yend = total_y,
+      color = "white"
+    ) +
+    
+    annotate(
+      "segment",
+      x = 1 + 1/24,
+      xend = 1 + 1/24,
+      y = 0,
+      yend = total_y,
+      color = "white"
+    ) +
+    
+    annotate(
+      "segment",
+      x = 2 - 1/24,
+      xend = 2 - 1/24,
+      y = 0,
+      yend = total_y,
+      color = "white"
+    ) +
+    
+    annotate(
+      "segment",
+      x = 2 + 1/24,
+      xend = 2 + 1/24,
+      y = 0,
+      yend = total_y,
+      color = "white"
+    ) +
+    
+    scale_fill_manual(
+      values = strict_palette,
+      breaks = category_order,
+      limits = category_order,
+      drop = FALSE
+    ) +
+    
+    scale_x_discrete(
+      limits = c(
+        as.character(year1),
+        as.character(year2)
+      ),
+      
+      labels = c(
+        as.character(year1),
+        as.character(year2)
+      ),
+      
+      expand = c(0, 0)
+    ) +
+    
+    scale_y_continuous(
+      name = "Area (km²)",
+      
+      breaks = y_breaks,
+      
+      labels = scales::label_comma(
+        accuracy = 1
+      ),
+      
+      sec.axis = dup_axis(
+        name = "Area (km²)",
+        
+        breaks = y_breaks,
+        
+        labels = scales::label_comma(
+          accuracy = 1
+        )
+      )
+    ) +
+    
+    theme_minimal() +
+    
+    theme(
+      
+      legend.position = "none",
+      
+      axis.text.x = element_text(
+        size = 12,
+        face = "bold",
+        vjust = 0.2,
+        margin = margin(t = -2)
+      ),
+      
+      axis.text.y = element_text(
+        size = 10
+      ),
+      
+      axis.title.y = element_text(
+        size = 12,
+        face = "bold",
+        margin = margin(r = 12)
+      ),
+      
+      axis.title.y.right = element_text(
+        size = 12,
+        margin = margin(l = 12)
+      ),
+      
+      panel.grid.major.x = element_blank(),
+      panel.grid.major.y = element_blank(),
+      panel.grid.minor = element_blank(),
+      
+      plot.margin = margin(
+        t = 0,
+        r = 18,
+        b = 0,
+        l = 18
+      )
+    )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.13. MAP AND SANKEY COMPOSITION
+  # ---------------------------------------------------------------------------
+  
+  # Prepare the alluvial diagram panel.
+  
+  sankey_panel <- ggdraw() +
+    
+    draw_plot(
+      sankey_plot,
+      x = 0.03,
+      y = 0,
+      width = 0.94,
+      height = 1
+    )
+  
+  
+  # Arrange the initial and final year maps side by side.
+  
+  maps_row <- ggdraw() +
+    
+    draw_plot(
+      tmap_grob(map_y1),
+      x = 0.000,
+      y = 0,
+      width = 0.495,
+      height = 1
+    ) +
+    
+    draw_plot(
+      tmap_grob(map_y2),
+      x = 0.505,
+      y = 0,
+      width = 0.495,
+      height = 1
+    )
+  
+  
+  # Combine maps and the alluvial diagram.
+  
+  final_composition <- plot_grid(
+    maps_row,
+    sankey_panel,
+    ncol = 1,
+    rel_heights = c(2.25, 1.35)
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.14. EXPORT TRANSITION FIGURE
+  # ---------------------------------------------------------------------------
+  
+  ggsave(
+    out_image,
+    plot = final_composition,
+    width = 16,
+    height = 15,
+    dpi = out_dpi,
+    bg = "white"
+  )
+  
+  
+  cat(
+    paste(
+      "Output exported:",
+      out_image,
+      "\n"
+    )
+  )
+  
+  
+  # ---------------------------------------------------------------------------
+  # 8.15. MEMORY MANAGEMENT
+  # ---------------------------------------------------------------------------
+  
+  rm(
+    r_trans,
+    r_agg_trans,
+    r_y1,
+    r_y2,
+    stats_df,
+    counts,
+    area_stats,
+    map_y1,
+    map_y2,
+    sankey_data,
+    sankey_plot,
+    sankey_panel,
+    maps_row,
+    final_composition
+  )
+  
+  gc()
+  
+}
+
+
+# ======================================================================
+# 9. UNIFIED TRANSITION STATISTICS EXPORT
+# ======================================================================
+
+# Verify that at least one transition period was successfully processed.
+
+if (length(all_transitions_stats) == 0) {
+  stop("No valid transition periods were processed.")
+}
+
+
+# Export the unified statistics only if the Excel output was requested.
+
+if (make_excel) {
+  
+  cat("\nGenerating unified Excel file...\n")
+  
+  
+  # Combine all transition periods into a single statistical dataset.
+  
+  combined_stats_df <- bind_rows(
+    all_transitions_stats
+  )
+  
+  
+  # Reset row names.
+  
+  rownames(combined_stats_df) <- NULL
+  
+  
+  # The workbook name is consumed by the app; keep it aligned with the
+  # selected collection's transitions data structure when adapting the workflow.
+  
+  out_excel <- file.path(
+    output_dir,
+    "LULC_transitions.xlsx"
+  )
+  
+  
+  # Export all transition statistics to Excel.
+  
+  write_xlsx(
+    combined_stats_df,
+    out_excel
+  )
+  
+}
+
+
+# ======================================================================
+# 10. PROCESSING SUMMARY
+# ======================================================================
+
+cat("\nProcessing completed successfully.\n")
+
+cat(
+  paste0(
+    "Selected output: ",
+    outputs,
+    "\n"
+  )
+)
+
+cat(
+  paste0(
+    "Transition rasters processed: ",
+    length(all_transitions_stats),
+    "\n"
+  )
+)
+
+cat(
+  paste0(
+    "Output directory: ",
+    output_dir,
+    "\n"
+  )
+)
+
+if (make_excel) {
+  
+  cat(
+    paste0(
+      "Unified statistics exported to: ",
+      out_excel,
+      "\n"
+    )
+  )
+  
+}
+```
+
+
+# Products supplied to the application
+
+- **Coverage:** `LULC_coverage.xlsx` is produced by the annual coverage script and supplies the Coverage panel. Classification-map PNGs are optional outputs for Map Viewer.
+- **Transitions:** `LULC_transitions.xlsx` is produced by the transition script and supplies the interactive Transitions panel. Endpoint-map PNGs are optional Map Viewer assets; the exported Sankey figure is a static analysis product.
+- Both app data folders belong to a collection containing the matching `col_lulc.clr`. The clipped annual and encoded transition GeoTIFFs are intermediate processing inputs, not app assets.
+
