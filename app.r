@@ -2,7 +2,6 @@
 # UNIFIED SHINY APPLICATION: LULC VISUALIZATION, TRANSITION DIAGRAMS AND MAPS
 # ==============================================================================
 # Author  : Marcelo F. Amores-Palma
-# Date    : 2026-04-03
 # Data    : Selected dynamically from study-area / collection folders
 #
 # Modules :

@@ -1,4 +1,4 @@
-# MapBiomas Peru LULC Analysis
+# MapBiomas LULC Analysis
 
 This project documents an end-to-end analysis of land-use and land-cover (LULC) dynamics, from acquiring annual MapBiomas rasters and preparing the study area to calculating coverage and transitions, creating maps and Sankey diagrams, and exploring the outputs in a Shiny application. 
 
@@ -8,12 +8,12 @@ Annual MapBiomas classifications are obtained through Google Earth Engine and ex
 
 [`lulc_1.0.0.qmd`](code/lulc_1.0.0.qmd) documents four scripts:
 
-1. **Script 1 — Clip annual rasters.** Reprojects the supplied study-area polygon to each raster's CRS and clips the annual GeoTIFFs. The compressed outputs are intermediate inputs to Scripts 2 and 3.
-2. **Script 2 — Encode temporal transitions.** Pairs clipped rasters for selected annual, five-year, ten-year, or first-to-last comparisons. Each valid transition is encoded as `(initial class ID × 100) + final class ID`; class IDs must be between 1 and 99. Zero-valued cells remain zero.
-3. **Script 3 — Calculate annual coverage.** Counts pixels by class and calculates mapped area and within-year area share. It exports `LULC_coverage.xlsx` and, when selected, thematic maps.
-4. **Script 4 — Summarize transitions.** Calculates pixel counts, mapped areas, and area shares for each class-to-class transition. When selected, it exports endpoint maps and static Sankey-style alluvial diagrams, together with `LULC_transitions.xlsx`.
+1. **Script 1 — Clip annual rasters.** This Python script reprojects the supplied study-area polygon to each raster's CRS and clips the annual GeoTIFFs. The compressed outputs are intermediate inputs to Scripts 2 and 3.
+2. **Script 2 — Encode temporal transitions.** This Python script pairs clipped rasters for selected annual, five-year, ten-year, or first-to-last comparisons. Each valid transition is encoded as `(initial class ID × 100) + final class ID`; class IDs must be between 1 and 99. Zero-valued cells remain zero.
+3. **Script 3 — Calculate annual coverage.** This R script counts pixels by class and calculates mapped area and within-year area share. It exports `LULC_coverage.xlsx` and, when selected, thematic maps.
+4. **Script 4 — Summarize transitions.** This R script calculates pixel counts, mapped areas, and area shares for each class-to-class transition. When selected, it exports endpoint maps and static Sankey-style alluvial diagrams, together with `LULC_transitions.xlsx`.
 
-Run Script 1 before Scripts 2 and 3. Run Script 4 after Script 2. Paths in the QMD are relative to the project root. 
+Run Script 1 before Scripts 2 and 3. Run Script 4 after Script 2. Paths in the QMD are relative to the project root.
 
 The QMD code chunks are marked `eval: false`, so rendering documents the scripts but does not execute them. To run selected scripts during rendering, enable evaluation for the relevant chunks. Alternatively, run the code in the corresponding Python or R environment.
 
@@ -25,7 +25,7 @@ Script 3's `LULC_coverage.xlsx` supplies the app's Coverage panel. Script 4's `L
 
 ## Run the Shiny app
 
-The app provides Coverage, Transitions, and Map Viewer panels for exploring data by study area and collection. This repository contains the development version; the stable application is available at [LULC App](https://envinatu-lulcp.share.connect.posit.cloud/).
+The Shiny application is implemented in [`app.r`](app.r). It provides Coverage, Transitions, and Map Viewer panels for exploring data by study area and collection. This repository contains the development version; the stable application is available at [LULC App](https://envinatu-lulcapp.share.connect.posit.cloud/).
 
 Install the app's R packages, then start it from the app directory:
 

@@ -1,6 +1,8 @@
 ---
 title: "Land Use/Land Cover analysis Code"
 subtitle: "Plant diversity patterns in high Andean Peru revealed by expert-verified herbarium and iNaturalist records"
+abstract: |
+  Annual MapBiomas Peru LULC rasters were analyzed through four scripts to quantify annual class coverage and class-to-class transitions within the study area. Scripts 1 and 2, written in Python, clip the annual rasters and encode transitions for selected time intervals. Scripts 3 and 4, written in R, calculate class pixel counts, mapped areas and area shares, and summarize transitions, respectively. The scripts conduct the spatial and statistical analyses; the Shiny application reads their derived outputs for interactive exploration but does not perform the raster processing. The [GitHub repository](https://github.com/envinatu/lulcapp) contains the scripts and application source; the [stable application](https://envinatu-lulcapp.share.connect.posit.cloud/) is available online.
 date: now
 format:
   pdf:
@@ -48,9 +50,10 @@ lang: en
 toc: false
 ---
 
+
 # Study-Area Clipping of Annual LULC Rasters {#sec-s1}
 
-Annual categorical rasters are clipped to a supplied study-area polygon after the polygon is reprojected to each raster's CRS. The workflow writes compressed GeoTIFF intermediates for scripts @sec-s2 and @sec-s3; a boundary must be prepared before this step.
+In this Python script, annual categorical rasters are clipped to a supplied study-area polygon after the polygon is reprojected to each raster's CRS. The script writes compressed GeoTIFF intermediates for scripts @sec-s2 and @sec-s3; a boundary must be prepared before this step.
 
 ```{python}
 #| eval: false
@@ -317,7 +320,7 @@ if __name__ == "__main__":
 
 # Temporal LULC Transition Raster Generation {#sec-s2}
 
-The clipped annual rasters are paired according to the configured time intervals. The workflow checks that each pair shares a grid, CRS, and dimensions, then encodes each pixel as the initial class identifier multiplied by 100 plus the final identifier. Zero-valued cells in either input remain zero in the transition raster. The encoding requires class identifiers below 100; these rasters are intermediate inputs to @sec-s4.
+In this Python script, clipped annual rasters are paired according to the configured time intervals. The script checks that each pair shares a grid, CRS, and dimensions, then encodes each pixel as the initial class identifier multiplied by 100 plus the final identifier. Zero-valued cells in either input remain zero in the transition raster. The encoding requires class identifiers below 100; these rasters are intermediate inputs to @sec-s4.
 
 ```{python}
 #| eval: false
@@ -960,7 +963,7 @@ if __name__ == "__main__":
 
 # Annual LULC Coverage Statistics and Thematic Mapping {#sec-s3}
 
-The clipped annual rasters, study-area boundary, and matching collection legend are used to calculate class frequencies, mapped areas, and within-year area shares. The workflow exports a unified coverage workbook and can export classification maps when selected. The workbook feeds the app's Coverage panel; map images can be loaded in Map Viewer.
+In this R script, the clipped annual rasters, study-area boundary, and matching collection legend are used to calculate class frequencies, mapped areas, and within-year area shares. The script exports a unified coverage workbook and can export classification maps when selected. The workbook feeds the app's Coverage panel; map images can be loaded in Map Viewer.
 
 ```{r}
 #| eval: false
@@ -2040,7 +2043,7 @@ if (make_excel) {
 
 # Area-Based LULC Transition Analysis and Sankey Mapping {#sec-s4}
 
-Encoded transition rasters, the matching collection legend, and a study-area boundary for map context are used to count class-to-class changes, derive mapped areas and area shares, and identify configured glacier-class loss and transitions into the mining class. The workflow exports a unified transition workbook and, when plots are selected, endpoint maps and static Sankey-style alluvial figures. The workbook feeds the app's Transitions panel; endpoint maps can be loaded in Map Viewer.
+In this R script, encoded transition rasters, the matching collection legend, and a study-area boundary for map context are used to count class-to-class changes, derive mapped areas and area shares, and identify configured glacier-class loss and transitions into the mining class. The script exports a unified transition workbook and, when plots are selected, endpoint maps and static Sankey-style alluvial figures. The workbook feeds the app's Transitions panel; endpoint maps can be loaded in Map Viewer.
 
 ```{r}
 #| eval: false
@@ -3638,7 +3641,20 @@ if (make_excel) {
 
 # Products supplied to the application
 
-- **Coverage:** `LULC_coverage.xlsx` is produced by the annual coverage script and supplies the Coverage panel. Classification-map PNGs are optional outputs for Map Viewer.
-- **Transitions:** `LULC_transitions.xlsx` is produced by the transition script and supplies the interactive Transitions panel. Endpoint-map PNGs are optional Map Viewer assets; the exported Sankey figure is a static analysis product.
-- Both app data folders belong to a collection containing the matching `col_lulc.clr`. The clipped annual and encoded transition GeoTIFFs are intermediate processing inputs, not app assets.
+The Coverage panel uses `LULC_coverage.xlsx`; optional classification maps can be displayed in Map Viewer. The Transitions panel uses `LULC_transitions.xlsx`; optional endpoint maps can also be displayed in Map Viewer. The static Sankey figure is an analysis product. Each collection requires its matching `col_lulc.clr` file.
+
+```text
+lulc/
+└── <Study area>/
+    └── <Collection name>/
+        ├── col_lulc.clr
+        ├── coverage/
+        │   ├── LULC_coverage.xlsx
+        │   └── *.png
+        └── transitions/
+            ├── LULC_transitions.xlsx
+            └── *.png
+```
+
+The clipped annual and encoded transition GeoTIFFs are intermediate analysis inputs; they are not part of this app data structure.
 
